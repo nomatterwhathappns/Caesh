@@ -1,8 +1,12 @@
 {
-  "version": "1.17.1",
-  "apkUrl": "https://github.com/nomatterwhathappns/Caesh/releases/download/caesh-v1.17.1/Caesh.apk",
-  "notes": "Mengganti konfirmasi hapus wallet dan kategori yang masih memakai dialog bawaan Android/browser dengan popup custom CAESH.",
+  "version": "1.18.0",
+  "apkUrl": "https://github.com/nomatterwhathappns/Caesh/releases/download/caesh-v1.18.0/Caesh.apk",
+  "notes": "Menambahkan Restock Station untuk menyimpan daftar barang rutin yang bisa dibeli berulang kali. Setiap pembelian tercatat sebagai transaksi pengeluaran tanpa menghapus item dari daftar.",
   "releases": [
+    {
+      "version": "1.18.0",
+      "notes": "Menambahkan Restock Station untuk menyimpan daftar barang rutin yang bisa dibeli berulang kali. Setiap pembelian tercatat sebagai transaksi pengeluaran tanpa menghapus item dari daftar."
+    },
     {
       "version": "1.17.1",
       "notes": "Mengganti konfirmasi hapus wallet dan kategori yang masih memakai dialog bawaan Android/browser dengan popup custom CAESH."

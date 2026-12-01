@@ -11,7 +11,7 @@ Object.defineProperty(globalThis, "localStorage", {
 });
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBackup, createDebtNote, getTransactions, getWallets, getWishlist, recordDebtMovement, removeTransaction, settleDebtNote, restoreBackup, Transaction, Wallet, WishlistItem } from "./db";
+import { createBackup, createDebtNote, getTransactions, getWallets, getWishlist, getRestock, saveRestock, removeRestock, purchaseRestock, recordDebtMovement, removeTransaction, settleDebtNote, restoreBackup, Transaction, Wallet, WishlistItem, RestockItem } from "./db";
 
 const DB_NAME = "caesh-local";
 function openSeedDatabase(version: number, seed: (db: IDBDatabase) => void): Promise<void> {
@@ -73,7 +73,7 @@ test("upgrade from database v2 preserves populated wallets and transactions", as
   assert.deepEqual(await getWishlist(), []);
 });
 
-test("opening an existing v3 database preserves wallet photos, transactions, and wishlist", async () => {
+test("opening an existing v3 database preserves wallet photos, transactions, wishlist, and creates an empty Restock Station", async () => {
   await deleteDatabase();
   await openSeedDatabase(3, (db) => {
     const transactions = db.createObjectStore("transactions", { keyPath: "id" });
@@ -85,6 +85,21 @@ test("opening an existing v3 database preserves wallet photos, transactions, and
   assert.deepEqual(await getWallets(), [wallet]);
   assert.equal((await getTransactions())[0].walletId, wallet.id);
   assert.deepEqual(await getWishlist(), [wishlistItem]);
+  assert.deepEqual(await getRestock(), []);
+});
+
+test("Restock Station items remain reusable and deleting one never deletes purchase history", async () => {
+  await deleteDatabase();
+  const item: RestockItem = { id: "restock-1", name: "Kopi", createdAt: 1767225600000 };
+  await saveRestock(item);
+  assert.deepEqual(await getRestock(), [item]);
+  const transaction: Transaction = { id: "tx-restock-1", kind: "expense", amount: 25000, category: "Restock Station", note: "Pembelian restock: Kopi", date: "2026-01-01", walletId: "wallet-default", createdAt: 1767225600001 };
+  await purchaseRestock(transaction);
+  assert.deepEqual(await getRestock(), [item]);
+  assert.equal((await getTransactions()).some((entry) => entry.id === transaction.id), true);
+  await removeRestock(item.id);
+  assert.deepEqual(await getRestock(), []);
+  assert.equal((await getTransactions()).some((entry) => entry.id === transaction.id), true);
 });
 
 test("backup and restore round-trip all financial records and wallet photos", async () => {
@@ -93,7 +108,7 @@ test("backup and restore round-trip all financial records and wallet photos", as
     format: "caesh-backup" as const, formatVersion: 1 as const, databaseVersion: 3,
     exportedAt: new Date().toISOString(),
     transactions: [oldTransaction({ walletId: wallet.id })],
-    wallets: [wallet], wishlist: [wishlistItem],
+    wallets: [wallet], wishlist: [wishlistItem], restock: [{ id: "restock-backup", name: "Beras", createdAt: 1767225600000 }],
     preferences: { theme: "dark", categories: JSON.stringify({ income: ["Gaji"], expense: ["Makanan"] }) },
   };
   await restoreBackup(original);
@@ -101,17 +116,20 @@ test("backup and restore round-trip all financial records and wallet photos", as
   assert.deepEqual(exported.transactions, original.transactions);
   assert.deepEqual(exported.wallets, original.wallets);
   assert.deepEqual(exported.wishlist, original.wishlist);
+  assert.deepEqual(exported.restock, original.restock);
   assert.equal(exported.preferences.theme, "dark");
   const replacement = {
     ...original,
     transactions: [oldTransaction({ id: "tx-new", amount: 90000, walletId: wallet.id })],
     wishlist: [],
+    restock: [],
   };
   await restoreBackup(replacement);
   const restored = await createBackup();
   assert.deepEqual(restored.transactions, replacement.transactions);
   assert.deepEqual(restored.wallets, original.wallets);
   assert.deepEqual(restored.wishlist, []);
+  assert.deepEqual(restored.restock, []);
 });
 
 test("invalid or empty-wallet backups are rejected without changing existing records", async () => {
@@ -120,7 +138,7 @@ test("invalid or empty-wallet backups are rejected without changing existing rec
     format: "caesh-backup" as const, formatVersion: 1 as const, databaseVersion: 3,
     exportedAt: new Date().toISOString(),
     transactions: [oldTransaction({ walletId: wallet.id })],
-    wallets: [wallet], wishlist: [wishlistItem],
+    wallets: [wallet], wishlist: [wishlistItem], restock: [{ id: "restock-backup", name: "Beras", createdAt: 1767225600000 }],
     preferences: { theme: "light", categories: null },
   };
   await restoreBackup(original);

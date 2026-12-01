@@ -11,7 +11,7 @@ import { calculateExpenseSummary, getExpenseDateRange, getExpensePeriodKey, isEx
 import { ExpenseWidgetPlugin } from "@/lib/expense-widget-plugin";
 import {
   createDebtNote, recordDebtMovement, cleanupClosedDebtNotes, getTransactions, getWallets, removeTransaction, removeWallet, settleDebtNote, saveTransaction, saveWallet,
-  DebtDirection, Transaction, TransactionKind, Wallet, WishlistItem, getWishlist, saveWishlist, removeWishlist, purchaseWishlist,
+  DebtDirection, Transaction, TransactionKind, Wallet, WishlistItem, RestockItem, getWishlist, saveWishlist, removeWishlist, purchaseWishlist, getRestock, saveRestock, removeRestock, purchaseRestock,
 } from "@/lib/db";
 
 const categories = {
@@ -49,6 +49,11 @@ export default function CaeshApp() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [wallets, setWallets] = useState<Wallet[]>([]);
   const [wishlist, setWishlist] = useState<WishlistItem[]>([]);
+  const [restock, setRestock] = useState<RestockItem[]>([]);
+  const [restockTab, setRestockTab] = useState(false);
+  const [restockFormMode, setRestockFormMode] = useState(false);
+  const [restockDeleteTarget, setRestockDeleteTarget] = useState<RestockItem | null>(null);
+  const [purchaseSource, setPurchaseSource] = useState<"wishlist" | "restock">("wishlist");
   const [showWishlistForm, setShowWishlistForm] = useState(false);
   const [newWishlistName, setNewWishlistName] = useState("");
   const [purchaseTarget, setPurchaseTarget] = useState<WishlistItem | null>(null);
@@ -127,7 +132,7 @@ export default function CaeshApp() {
   const [categoryDeleteConfirmOpen, setCategoryDeleteConfirmOpen] = useState(false);
 
   const hasOpenModal = Boolean(
-    showForm || showWalletForm || showWishlistForm || purchaseTarget || showPhotoEditor || showExpenseWidgetSettings ||
+    showForm || showWalletForm || showWishlistForm || purchaseTarget || restockDeleteTarget || showPhotoEditor || showExpenseWidgetSettings ||
     debtAction || detailWalletId || availableUpdate || settleDebtTarget || deleteWishlistTarget || walletDeleteTarget || categoryDeleteConfirmOpen
   );
 
@@ -205,11 +210,12 @@ export default function CaeshApp() {
     } catch { /* Keep built-in categories if local settings are unreadable. */ }
     setTodayLabel(new Date().toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }));
     cleanupClosedDebtNotes()
-      .then(() => Promise.all([getTransactions(), getWallets(), getWishlist()]))
-      .then(([savedTransactions, savedWallets, savedWishlist]) => {
+      .then(() => Promise.all([getTransactions(), getWallets(), getWishlist(), getRestock()]))
+      .then(([savedTransactions, savedWallets, savedWishlist, savedRestock]) => {
         setTransactions(savedTransactions);
         setWallets(savedWallets);
         setWishlist(savedWishlist);
+        setRestock(savedRestock);
         setWalletId(savedWallets.find((wallet) => wallet.category !== "notes")?.id ?? "");
         setToWalletId(savedWallets.filter((wallet) => wallet.category !== "notes")[1]?.id ?? "");
       })
@@ -996,16 +1002,15 @@ export default function CaeshApp() {
     event.preventDefault();
     const name = newWishlistName.trim();
     if (!name) return;
-    const item: WishlistItem = { id: crypto.randomUUID(), name, status: "pending", createdAt: Date.now() };
-    try {
-      await saveWishlist(item);
-      setWishlist((current) => [item, ...current]);
-      setNewWishlistName("");
-      setShowWishlistForm(false);
-      setError("");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Wishlist gagal disimpan.");
+    if (restockFormMode) {
+      const item: RestockItem = { id: crypto.randomUUID(), name, createdAt: Date.now() };
+      try { await saveRestock(item); setRestock((current) => [item, ...current]); setNewWishlistName(""); setShowWishlistForm(false); setRestockFormMode(false); setError(""); }
+      catch (reason) { setError(reason instanceof Error ? reason.message : "Item Restock Station gagal disimpan."); }
+      return;
     }
+    const item: WishlistItem = { id: crypto.randomUUID(), name, status: "pending", createdAt: Date.now() };
+    try { await saveWishlist(item); setWishlist((current) => [item, ...current]); setNewWishlistName(""); setShowWishlistForm(false); setError(""); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Wishlist gagal disimpan."); }
   }
 
   async function handleWishlistDelete() {
@@ -1021,6 +1026,12 @@ export default function CaeshApp() {
     }
   }
 
+  async function handleRestockDelete() {
+    if (!restockDeleteTarget) return;
+    try { await removeRestock(restockDeleteTarget.id); setRestock((current) => current.filter((item) => item.id !== restockDeleteTarget.id)); setRestockDeleteTarget(null); setError(""); }
+    catch (reason) { setError(reason instanceof Error ? reason.message : "Item Restock Station gagal dihapus."); }
+  }
+
   async function handleWishlistPurchase(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!purchaseTarget) return;
@@ -1029,24 +1040,19 @@ export default function CaeshApp() {
     if (!Number.isSafeInteger(value) || value <= 0) { setError("Masukkan harga pembelian yang valid."); return; }
     if (!selectedWallet) { setError("Pilih wallet untuk pembelian."); return; }
     if ((walletBalances.find((wallet) => wallet.id === selectedWallet.id)?.balance ?? 0) < value) { setError("Saldo wallet tidak mencukupi untuk pembelian ini."); return; }
+    const isRestockPurchase = purchaseSource === "restock";
     const transaction: Transaction = {
-      id: crypto.randomUUID(), kind: "expense", amount: value, category: "Wishlist",
-      note: `Pembelian wishlist: ${purchaseTarget.name}`, date: today(), walletId: selectedWallet.id,
+      id: crypto.randomUUID(), kind: "expense", amount: value, category: isRestockPurchase ? "Restock Station" : "Wishlist",
+      note: `${isRestockPurchase ? "Pembelian restock" : "Pembelian wishlist"}: ${purchaseTarget.name}`, date: today(), walletId: selectedWallet.id,
       createdAt: Date.now(),
     };
-    const updatedItem: WishlistItem = {
-      ...purchaseTarget, status: "purchased", purchasedAt: Date.now(),
-      purchaseAmount: value, walletId: selectedWallet.id, transactionId: transaction.id,
-    };
+    const updatedItem: WishlistItem = { ...purchaseTarget, status: "purchased", purchasedAt: Date.now(), purchaseAmount: value, walletId: selectedWallet.id, transactionId: transaction.id };
     try {
-      await purchaseWishlist(updatedItem, transaction);
+      if (isRestockPurchase) await purchaseRestock(transaction); else await purchaseWishlist(updatedItem, transaction);
       setTransactions((current) => [transaction, ...current].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt - a.createdAt));
-      setWishlist((current) => current.map((entry) => entry.id === updatedItem.id ? updatedItem : entry));
+      if (!isRestockPurchase) { setWishlist((current) => current.map((entry) => entry.id === updatedItem.id ? updatedItem : entry)); setWishlistTab("purchased"); }
       setPurchaseTarget(null); setPurchaseAmount(""); setError("");
-      setWishlistTab("purchased");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Pembelian wishlist gagal disimpan.");
-    }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : `Pembelian ${isRestockPurchase ? "Restock Station" : "wishlist"} gagal disimpan.`); }
   }
 
   function changeKind(next: TransactionKind) { setKind(next); if (next !== "transfer") { setCategory(categoryOptions[next][0] ?? "Lainnya"); setOtherCategory(""); } }
@@ -1110,20 +1116,23 @@ export default function CaeshApp() {
 
           {activeNav === "wishlist" && <section className="page-section wishlist-page">
             <div className="wishlist-toolbar panel-card">
-              <div><div className="section-kicker">DAFTAR KEINGINAN</div><h2>Wishlist kamu</h2></div>
-              <button className="primary-button" onClick={() => setShowWishlistForm(true)}>＋ Tambah wishlist</button>
+              <div><div className="section-kicker">{restockTab ? "DAFTAR BELANJA RUTIN" : "DAFTAR KEINGINAN"}</div><h2>{restockTab ? "Restock Station" : "Wishlist kamu"}</h2></div>
+              <button className="primary-button" onClick={() => { setRestockFormMode(restockTab); setNewWishlistName(""); setShowWishlistForm(true); }}>{restockTab ? "＋ Tambah item" : "＋ Tambah wishlist"}</button>
             </div>
             <div className="kind-switch wishlist-tabs">
-              <button type="button" className={wishlistTab === "pending" ? "active" : ""} onClick={() => setWishlistTab("pending")}>Belum dibeli ({wishlist.filter((item) => item.status === "pending").length})</button>
-              <button type="button" className={wishlistTab === "purchased" ? "active" : ""} onClick={() => setWishlistTab("purchased")}>Sudah dibeli ({wishlist.filter((item) => item.status === "purchased").length})</button>
+              <button type="button" className={!restockTab && wishlistTab === "pending" ? "active" : ""} onClick={() => { setRestockTab(false); setWishlistTab("pending"); }}>Belum dibeli ({wishlist.filter((item) => item.status === "pending").length})</button>
+              <button type="button" className={!restockTab && wishlistTab === "purchased" ? "active" : ""} onClick={() => { setRestockTab(false); setWishlistTab("purchased"); }}>Sudah dibeli ({wishlist.filter((item) => item.status === "purchased").length})</button>
+              <button type="button" className={restockTab ? "active" : ""} onClick={() => setRestockTab(true)}>Restock Station ({restock.length})</button>
             </div>
-            {wishlist.filter((item) => item.status === wishlistTab).length === 0
-              ? <article className="panel-card empty-state"><div className="empty-art">♡</div><strong>{wishlistTab === "pending" ? "Belum ada wishlist" : "Belum ada barang yang dibeli"}</strong><p>{wishlistTab === "pending" ? "Tambahkan barang yang ingin kamu beli nanti." : "Barang yang sudah dibeli dari wishlist akan muncul di sini."}</p>{wishlistTab === "pending" && <button className="outline-button" onClick={() => setShowWishlistForm(true)}>Tambah wishlist pertama</button>}</article>
+            {restockTab ? (restock.length === 0
+              ? <article className="panel-card empty-state"><div className="empty-art">↻</div><strong>Restock Station masih kosong</strong><p>Tambahkan barang rutin yang sering lu beli. Item akan tetap di sini setiap kali dibeli.</p><button className="outline-button" onClick={() => { setRestockFormMode(true); setNewWishlistName(""); setShowWishlistForm(true); }}>Tambah item pertama</button></article>
+              : <div className="wishlist-grid">{restock.map((item) => <article className="panel-card wishlist-item" key={item.id}><div className="wishlist-item-main"><strong>{item.name}</strong><span>Ditambahkan · {new Date(item.createdAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}</span></div><button className="primary-button" onClick={() => { setPurchaseSource("restock"); setPurchaseTarget({ id: item.id, name: item.name, status: "pending", createdAt: item.createdAt }); setPurchaseWalletId(regularWallets[0]?.id ?? ""); setPurchaseAmount(""); }}>Beli</button><button type="button" className="delete-button" aria-label={`Hapus ${item.name} dari Restock Station`} onClick={() => setRestockDeleteTarget(item)}>×</button></article>)}</div>) : (wishlist.filter((item) => item.status === wishlistTab).length === 0
+              ? <article className="panel-card empty-state"><div className="empty-art">♡</div><strong>{wishlistTab === "pending" ? "Belum ada wishlist" : "Belum ada barang yang dibeli"}</strong><p>{wishlistTab === "pending" ? "Tambahkan barang yang ingin kamu beli nanti." : "Barang yang sudah dibeli dari wishlist akan muncul di sini."}</p>{wishlistTab === "pending" && <button className="outline-button" onClick={() => { setRestockFormMode(false); setShowWishlistForm(true); }}>Tambah wishlist pertama</button>}</article>
               : <div className="wishlist-grid">{wishlist.filter((item) => item.status === wishlistTab).map((item) => <article className="panel-card wishlist-item" key={item.id}>
                   <div className="wishlist-item-main"><strong>{item.name}</strong><span>{item.status === "purchased" ? `Dibeli · ${new Date(item.purchasedAt ?? item.createdAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}` : `Ditambahkan · ${new Date(item.createdAt).toLocaleDateString("id-ID", { day: "numeric", month: "short", year: "numeric" })}`}</span></div>
-                  {item.status === "purchased" ? <div className="wishlist-purchase-detail"><strong>{rupiah(item.purchaseAmount ?? 0)}</strong><span>{walletName(item.walletId ?? "")}</span></div> : <button className="primary-button" onClick={() => { setPurchaseTarget(item); setPurchaseWalletId(regularWallets[0]?.id ?? ""); setPurchaseAmount(""); }}>Beli</button>}
+                  {item.status === "purchased" ? <div className="wishlist-purchase-detail"><strong>{rupiah(item.purchaseAmount ?? 0)}</strong><span>{walletName(item.walletId ?? "")}</span></div> : <button className="primary-button" onClick={() => { setPurchaseSource("wishlist"); setPurchaseTarget(item); setPurchaseWalletId(regularWallets[0]?.id ?? ""); setPurchaseAmount(""); }}>Beli</button>}
                   <button type="button" className="delete-button" aria-label={`Hapus ${item.name} dari wishlist`} onClick={() => setDeleteWishlistTarget(item)}>×</button>
-                </article>)}</div>}
+                </article>)}</div>)}
           </section>}
 
           {activeNav === "insights" && <section className="page-section analysis-page">
@@ -1155,6 +1164,7 @@ export default function CaeshApp() {
         <input ref={widgetImagePickerRef} className="visually-hidden-file" type="file" accept="image/png,image/jpeg,image/webp" onChange={handleWidgetImageFileChange} />
         <div className="modal-actions"><button type="button" className="primary-button" onClick={() => setShowExpenseWidgetSettings(false)}>Selesai</button></div>
       </section></div>}
+      {restockDeleteTarget && <div className="modal-backdrop delete-wishlist-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setRestockDeleteTarget(null); }}><section className="modal-card delete-wishlist-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-restock-title" aria-describedby="delete-restock-description"><div className="delete-wishlist-icon" aria-hidden="true">×</div><div className="section-kicker">RESTOCK STATION</div><h2 id="delete-restock-title">Hapus item?</h2><p id="delete-restock-description">Item <strong>{restockDeleteTarget.name}</strong> akan dihapus dari Restock Station. Riwayat transaksi pembelian sebelumnya tetap tersimpan.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setRestockDeleteTarget(null)}>Batal</button><button type="button" className="delete-wishlist-confirm-button" onClick={handleRestockDelete}>Ya, hapus</button></div></section></div>}
       {deleteWishlistTarget && <div className="modal-backdrop delete-wishlist-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDeleteWishlistTarget(null); }}><section className="modal-card delete-wishlist-modal" role="alertdialog" aria-modal="true" aria-labelledby="delete-wishlist-title" aria-describedby="delete-wishlist-description"><div className="delete-wishlist-icon" aria-hidden="true">×</div><div className="section-kicker">KONFIRMASI WISHLIST</div><h2 id="delete-wishlist-title">Hapus wishlist?</h2><p id="delete-wishlist-description">Item <strong>{deleteWishlistTarget.name}</strong> akan dihapus dari wishlist. Tindakan ini tidak bisa dibatalkan.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setDeleteWishlistTarget(null)}>Batal</button><button type="button" className="delete-wishlist-confirm-button" onClick={handleWishlistDelete}>Ya, hapus</button></div></section></div>}
       {settleDebtTarget && <div className="modal-backdrop settle-debt-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setSettleDebtTarget(null); }}><section className="modal-card settle-debt-modal" role="alertdialog" aria-modal="true" aria-labelledby="settle-debt-title" aria-describedby="settle-debt-description"><div className="settle-debt-icon" aria-hidden="true">✓</div><div className="section-kicker">KONFIRMASI UTANG</div><h2 id="settle-debt-title">Selesaikan utang?</h2><p id="settle-debt-description">Tandai utang dengan <strong>{settleDebtTarget.name}</strong> sebagai lunas dengan sisa <strong>{rupiah(Math.abs(walletBalances.find((item) => item.id === settleDebtTarget.id)?.balance ?? 0))}</strong>. Tidak ada pembayaran tambahan dan saldo wallet tidak akan berubah.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setSettleDebtTarget(null)}>Batal</button><button type="button" className="settle-debt-confirm-button" onClick={handleSettleDebt}>Ya, selesaikan</button></div></section></div>}
       {categoryDeleteConfirmOpen && <div className="modal-backdrop delete-confirm-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setCategoryDeleteConfirmOpen(false); }}><section className="modal-card delete-confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="category-delete-title" aria-describedby="category-delete-description"><div className="delete-confirm-icon" aria-hidden="true">!</div><div className="section-kicker">KONFIRMASI KATEGORI</div><h2 id="category-delete-title">Hapus kategori?</h2><p id="category-delete-description">Kategori <strong>{category}</strong> akan dihapus dari daftar pilihan. Riwayat transaksi lama dengan kategori ini tetap tersimpan.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setCategoryDeleteConfirmOpen(false)}>Batal</button><button type="button" className="delete-confirm-button" onClick={confirmRemoveSelectedCategory}>Ya, hapus</button></div></section></div>}
@@ -1177,9 +1187,9 @@ export default function CaeshApp() {
         const outstanding = Math.abs(walletBalances.find((wallet) => wallet.id === target.id)?.balance ?? 0);
         return <div className="modal-backdrop debt-action-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget && !debtSaving) setDebtAction(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="debt-action-title"><div className="modal-heading"><div><div className="section-kicker">{debtAction === "add" ? "TAMBAH CATATAN UTANG" : "CATAT PEMBAYARAN"}</div><h2 id="debt-action-title">{target.name}</h2></div><button className="modal-close" onClick={() => setDebtAction(null)} aria-label="Tutup" disabled={debtSaving}>×</button></div><p className="wallet-form-hint">Sisa utang saat ini: <strong>{rupiah(outstanding)}</strong></p><form onSubmit={handleDebtSubmit}><label className="field-label" htmlFor="debt-action-amount">Nominal (Rp)</label><div className="currency-input-wrap"><span>Rp</span><input id="debt-action-amount" className="amount-input" inputMode="numeric" type="text" placeholder="0" value={debtAmount} onChange={(event) => setDebtAmount(formatRupiahInput(event.target.value))} required /></div><label className="field-label" htmlFor="debt-action-wallet">{target.debtDirection === "lent" ? debtAction === "add" ? "Ambil uang dari wallet" : "Uang pembayaran masuk ke wallet" : debtAction === "add" ? "Masukkan uang ke wallet" : "Bayar menggunakan wallet"}</label><select id="debt-action-wallet" value={debtCashWalletId} onChange={(event) => setDebtCashWalletId(event.target.value)} required><option value="">Pilih wallet</option>{regularWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{wallet.name} — {rupiah(walletBalances.find((item) => item.id === wallet.id)?.balance ?? 0)}</option>)}</select><p className="wallet-form-hint">{debtAction === "payment" && debtAmount && parseRupiahInput(debtAmount) === outstanding ? "Pembayaran ini akan melunasi utang dan Notes akan otomatis hilang dari daftar wallet. Riwayat tetap tersimpan." : debtAction === "payment" ? "Pembayaran sebagian akan mengurangi sisa utang. Pembayaran penuh akan menutup Notes." : "Nominal akan ditambahkan ke catatan utang yang masih aktif."}</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setDebtAction(null)} disabled={debtSaving}>Batal</button><button type="submit" className="primary-button" disabled={debtSaving}>{debtSaving ? "Menyimpan..." : debtAction === "payment" ? "Simpan pembayaran" : "Tambah utang"}</button></div></form></section></div>;
       })()}
-      {showWishlistForm && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowWishlistForm(false); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="wishlist-modal-title"><div className="modal-heading"><div><div className="section-kicker">WISHLIST BARU</div><h2 id="wishlist-modal-title">Tambah wishlist</h2></div><button className="modal-close" onClick={() => setShowWishlistForm(false)} aria-label="Tutup">×</button></div><form onSubmit={handleWishlistCreate}><label className="field-label" htmlFor="wishlist-name">Nama wishlist</label><input id="wishlist-name" type="text" maxLength={80} placeholder="Contoh: Headphone baru" value={newWishlistName} onChange={(event) => setNewWishlistName(event.target.value)} required /><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setShowWishlistForm(false)}>Batal</button><button type="submit" className="primary-button">Simpan wishlist</button></div></form></section></div>}
+      {showWishlistForm && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowWishlistForm(false); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="wishlist-modal-title"><div className="modal-heading"><div><div className="section-kicker">{restockFormMode ? "RESTOCK STATION BARU" : "WISHLIST BARU"}</div><h2 id="wishlist-modal-title">{restockFormMode ? "Tambah item rutin" : "Tambah wishlist"}</h2></div><button className="modal-close" onClick={() => setShowWishlistForm(false)} aria-label="Tutup">×</button></div><form onSubmit={handleWishlistCreate}><label className="field-label" htmlFor="wishlist-name">{restockFormMode ? "Nama item" : "Nama wishlist"}</label><input id="wishlist-name" type="text" maxLength={80} placeholder={restockFormMode ? "Contoh: Beras, sabun, kopi..." : "Contoh: Headphone baru"} value={newWishlistName} onChange={(event) => setNewWishlistName(event.target.value)} required /><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setShowWishlistForm(false)}>Batal</button><button type="submit" className="primary-button">{restockFormMode ? "Simpan item" : "Simpan wishlist"}</button></div></form></section></div>}
 
-      {purchaseTarget && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPurchaseTarget(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="wishlist-purchase-title"><div className="modal-heading"><div><div className="section-kicker">KONFIRMASI PEMBELIAN</div><h2 id="wishlist-purchase-title">{purchaseTarget.name}</h2></div><button className="modal-close" onClick={() => setPurchaseTarget(null)} aria-label="Tutup">×</button></div><form onSubmit={handleWishlistPurchase}><label className="field-label" htmlFor="wishlist-price">Harga pembelian (Rp)</label><div className="currency-input-wrap"><span>Rp</span><input id="wishlist-price" className="amount-input" inputMode="numeric" type="text" placeholder="0" value={purchaseAmount} onChange={(event) => setPurchaseAmount(formatRupiahInput(event.target.value))} required /></div><label className="field-label" htmlFor="wishlist-wallet">Bayar menggunakan wallet</label><select id="wishlist-wallet" value={purchaseWalletId} onChange={(event) => setPurchaseWalletId(event.target.value)} required>{regularWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{wallet.name} — {rupiah(walletBalances.find((entry) => entry.id === wallet.id)?.balance ?? 0)}</option>)}</select><p className="wallet-form-hint">Saldo wallet akan dipotong dan transaksi pengeluaran akan tercatat otomatis.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setPurchaseTarget(null)}>Batal</button><button type="submit" className="primary-button">Konfirmasi pembelian</button></div></form></section></div>}
+      {purchaseTarget && <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setPurchaseTarget(null); }}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby="wishlist-purchase-title"><div className="modal-heading"><div><div className="section-kicker">{purchaseSource === "restock" ? "PEMBELIAN RESTOCK" : "KONFIRMASI PEMBELIAN"}</div><h2 id="wishlist-purchase-title">{purchaseTarget.name}</h2></div><button className="modal-close" onClick={() => setPurchaseTarget(null)} aria-label="Tutup">×</button></div><form onSubmit={handleWishlistPurchase}><label className="field-label" htmlFor="wishlist-price">Harga pembelian (Rp)</label><div className="currency-input-wrap"><span>Rp</span><input id="wishlist-price" className="amount-input" inputMode="numeric" type="text" placeholder="0" value={purchaseAmount} onChange={(event) => setPurchaseAmount(formatRupiahInput(event.target.value))} required /></div><label className="field-label" htmlFor="wishlist-wallet">Bayar menggunakan wallet</label><select id="wishlist-wallet" value={purchaseWalletId} onChange={(event) => setPurchaseWalletId(event.target.value)} required>{regularWallets.map((wallet) => <option key={wallet.id} value={wallet.id}>{wallet.name} — {rupiah(walletBalances.find((entry) => entry.id === wallet.id)?.balance ?? 0)}</option>)}</select><p className="wallet-form-hint">Saldo wallet akan dipotong dan transaksi pengeluaran akan tercatat otomatis.</p><div className="modal-actions"><button type="button" className="cancel-button" onClick={() => setPurchaseTarget(null)}>Batal</button><button type="submit" className="primary-button">{purchaseSource === "restock" ? "Catat pembelian" : "Konfirmasi pembelian"}</button></div></form></section></div>}
 
       <input ref={photoPickerRef} className="visually-hidden-file" type="file" accept="image/*" onChange={handlePhotoFileChange} />
 

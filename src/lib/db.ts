@@ -2,6 +2,7 @@ export type TransactionKind = "income" | "expense" | "transfer";
 export type WalletCategory = "standard" | "notes";
 export type DebtDirection = "lent" | "borrowed";
 export type WishlistStatus = "pending" | "purchased";
+export type RestockItem = { id: string; name: string; createdAt: number; };
 export type WishlistItem = {
   id: string;
   name: string;
@@ -52,9 +53,10 @@ const DB_NAME = "caesh-local";
 const TRANSACTION_STORE = "transactions";
 const WALLET_STORE = "wallets";
 const WISHLIST_STORE = "wishlist";
+const RESTOCK_STORE = "restock";
 // Increase this version only when adding a deliberate, backward-preserving migration.
 // Never delete/recreate existing stores during an ordinary app update.
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 function openDatabase(): Promise<IDBDatabase> {
   if (typeof window === "undefined" || !("indexedDB" in window)) {
@@ -73,6 +75,9 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(WISHLIST_STORE)) {
         db.createObjectStore(WISHLIST_STORE, { keyPath: "id" });
+      }
+      if (!db.objectStoreNames.contains(RESTOCK_STORE)) {
+        db.createObjectStore(RESTOCK_STORE, { keyPath: "id" });
       }
       if (!db.objectStoreNames.contains(WALLET_STORE)) {
         const wallets = db.createObjectStore(WALLET_STORE, { keyPath: "id" });
@@ -663,6 +668,45 @@ export async function purchaseWishlist(item: WishlistItem, transaction: Transact
 }
 
 
+export async function getRestock(): Promise<RestockItem[]> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(RESTOCK_STORE, "readonly").objectStore(RESTOCK_STORE).getAll();
+    request.onsuccess = () => { db.close(); resolve((request.result as RestockItem[]).sort((a, b) => b.createdAt - a.createdAt)); };
+    request.onerror = () => { db.close(); reject(request.error ?? new Error("Gagal membaca Restock Station.")); };
+  });
+}
+
+export async function saveRestock(item: RestockItem): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(RESTOCK_STORE, "readwrite").objectStore(RESTOCK_STORE).put(item);
+    request.onsuccess = () => { db.close(); resolve(); };
+    request.onerror = () => { db.close(); reject(request.error ?? new Error("Item Restock Station gagal disimpan.")); };
+  });
+}
+
+export async function removeRestock(id: string): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(RESTOCK_STORE, "readwrite").objectStore(RESTOCK_STORE).delete(id);
+    request.onsuccess = () => { db.close(); resolve(); };
+    request.onerror = () => { db.close(); reject(request.error ?? new Error("Item Restock Station gagal dihapus.")); };
+  });
+}
+
+/** A restock purchase adds a normal expense while leaving the reusable item untouched. */
+export async function purchaseRestock(transaction: Transaction): Promise<void> {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TRANSACTION_STORE, "readwrite");
+    tx.objectStore(TRANSACTION_STORE).add(transaction);
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Pembelian Restock Station gagal disimpan.")); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Pembelian Restock Station gagal disimpan.")); };
+  });
+}
+
 export type CaeshBackup = {
   format: "caesh-backup";
   formatVersion: 1;
@@ -671,6 +715,7 @@ export type CaeshBackup = {
   transactions: Transaction[];
   wallets: Wallet[];
   wishlist: WishlistItem[];
+  restock: RestockItem[];
   preferences: {
     theme?: string | null;
     categories?: string | null;
@@ -688,11 +733,12 @@ function readAll<T>(store: IDBObjectStore): Promise<T[]> {
 export async function createBackup(): Promise<CaeshBackup> {
   const db = await openDatabase();
   try {
-    const tx = db.transaction([TRANSACTION_STORE, WALLET_STORE, WISHLIST_STORE], "readonly");
-    const [transactions, wallets, wishlist] = await Promise.all([
+    const tx = db.transaction([TRANSACTION_STORE, WALLET_STORE, WISHLIST_STORE, RESTOCK_STORE], "readonly");
+    const [transactions, wallets, wishlist, restock] = await Promise.all([
       readAll<Transaction>(tx.objectStore(TRANSACTION_STORE)),
       readAll<Wallet>(tx.objectStore(WALLET_STORE)),
       readAll<WishlistItem>(tx.objectStore(WISHLIST_STORE)),
+      readAll<RestockItem>(tx.objectStore(RESTOCK_STORE)),
     ]);
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
@@ -707,6 +753,7 @@ export async function createBackup(): Promise<CaeshBackup> {
       transactions,
       wallets,
       wishlist,
+      restock,
       preferences: {
         theme: typeof localStorage !== "undefined" ? localStorage.getItem("caesh-theme") : null,
         categories: typeof localStorage !== "undefined" ? localStorage.getItem("caesh-categories") : null,
@@ -763,9 +810,15 @@ function isWishlistItem(value: unknown): value is WishlistItem {
     && (value.transactionId === undefined || typeof value.transactionId === "string");
 }
 
+function isRestockItem(value: unknown): value is RestockItem {
+  return isRecord(value) && typeof value.id === "string" && value.id.length > 0
+    && typeof value.name === "string" && value.name.trim().length > 0 && Number.isFinite(value.createdAt);
+}
+
 function validateBackup(value: unknown): CaeshBackup {
   if (!isRecord(value) || value.format !== "caesh-backup" || value.formatVersion !== 1
     || !Array.isArray(value.transactions) || !Array.isArray(value.wallets) || !Array.isArray(value.wishlist)
+    || (value.restock !== undefined && (!Array.isArray(value.restock) || !value.restock.every(isRestockItem)))
     || !value.transactions.every(isTransaction) || !value.wallets.every(isWallet) || !value.wishlist.every(isWishlistItem)
     || !isRecord(value.preferences)
     || (value.preferences.theme !== undefined && value.preferences.theme !== null && value.preferences.theme !== "light" && value.preferences.theme !== "dark")
@@ -775,11 +828,13 @@ function validateBackup(value: unknown): CaeshBackup {
   const walletIds = new Set(value.wallets.map((wallet) => (wallet as Wallet).id));
   const transactionIds = new Set(value.transactions.map((item) => (item as Transaction).id));
   const wishlistIds = new Set(value.wishlist.map((item) => (item as WishlistItem).id));
+  const restock = (value.restock ?? []) as RestockItem[];
+  const restockIds = new Set(restock.map((item) => item.id));
   if (walletIds.size !== value.wallets.length || transactionIds.size !== value.transactions.length
-    || wishlistIds.size !== value.wishlist.length) {
+    || wishlistIds.size !== value.wishlist.length || restockIds.size !== restock.length) {
     throw new Error("Backup memiliki ID data ganda. Data yang sekarang tetap aman.");
   }
-  return value as unknown as CaeshBackup;
+  return { ...value, restock } as unknown as CaeshBackup;
 }
 
 export async function restoreBackup(input: unknown): Promise<CaeshBackup> {
@@ -790,16 +845,19 @@ export async function restoreBackup(input: unknown): Promise<CaeshBackup> {
   const db = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction([TRANSACTION_STORE, WALLET_STORE, WISHLIST_STORE], "readwrite");
+      const tx = db.transaction([TRANSACTION_STORE, WALLET_STORE, WISHLIST_STORE, RESTOCK_STORE], "readwrite");
       const transactionStore = tx.objectStore(TRANSACTION_STORE);
       const walletStore = tx.objectStore(WALLET_STORE);
       const wishlistStore = tx.objectStore(WISHLIST_STORE);
+      const restockStore = tx.objectStore(RESTOCK_STORE);
       transactionStore.clear();
       walletStore.clear();
       wishlistStore.clear();
+      restockStore.clear();
       backup.transactions.forEach((item) => transactionStore.put(item));
       backup.wallets.forEach((item) => walletStore.put(item));
       backup.wishlist.forEach((item) => wishlistStore.put(item));
+      backup.restock.forEach((item) => restockStore.put(item));
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error ?? new Error("Pemulihan gagal. Data sebelumnya tetap dipertahankan."));
       tx.onerror = () => reject(tx.error ?? new Error("Pemulihan gagal. Data sebelumnya tetap dipertahankan."));
