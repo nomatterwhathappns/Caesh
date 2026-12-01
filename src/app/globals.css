@@ -1774,3 +1774,8 @@ button:focus-visible,a:focus-visible,[role="button"]:focus-visible,input:focus-v
 /* Transaction rows open the existing transaction editor when selected. */
 .transaction-row-editable { cursor: pointer; }
 .transaction-row-editable:focus-visible { outline: 2px solid var(--accent, currentColor); outline-offset: 3px; border-radius: 10px; }
+
+
+/* Three destinations inside Wishlist: pending, purchased, and reusable Restock Station. */
+.wishlist-tabs{max-width:560px}
+.wishlist-tabs button{white-space:nowrap;font-size:10px}
